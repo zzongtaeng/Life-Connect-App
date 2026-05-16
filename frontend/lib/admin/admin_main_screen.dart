@@ -1,5 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'dart:io' show Platform;
+import 'package:http/http.dart' as http;
+import 'dart:convert';
 import '../profile_screen.dart';
+import 'qr_scanner_screen.dart';
 
 class AdminMainScreen extends StatefulWidget {
   const AdminMainScreen({super.key});
@@ -8,384 +13,282 @@ class AdminMainScreen extends StatefulWidget {
   State<AdminMainScreen> createState() => _AdminMainScreenState();
 }
 
-class _AdminMainScreenState extends State<AdminMainScreen>
-    with SingleTickerProviderStateMixin {
-  late TabController _tabController;
+class _AdminMainScreenState extends State<AdminMainScreen> {
+  List<dynamic> _members = [];
+  Map<String, dynamic> _familyAttendance = {};
+  bool _isLoadingMembers = true;
+  bool _isLoadingAttendance = true;
 
-  Map<String, List<Map<String, dynamic>>> familyData = {
-    "김수환 성도 가족": [
-      {"name": "김수환", "role": "배우자", "isPresent": false},
-      {"name": "최수지", "role": "배우자", "isPresent": false},
-      {"name": "최이레", "role": "자녀", "isPresent": false},
-    ],
-    "이종민 집사 가족": [
-      {"name": "이종민", "role": "배우자", "isPresent": true},
-      {"name": "임태영", "role": "배우자", "isPresent": true},
-    ],
-  };
+  String get _baseUrl => 'http://192.168.1.151:3000';
 
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 3, vsync: this);
-
-    // 1. 탭이 바뀔 때마다 UI를 다시 그리도록 리스너 등록
-    _tabController.addListener(() {
-      if (!_tabController.indexIsChanging) {
-        // 탭 전환이 완료되었을 때만
-        setState(() {
-          // _tabController.index 값을 기준으로 UI가 업데이트됩니다.
-        });
-      }
-    });
+    _fetchMembers();
+    _fetchAttendance();
   }
 
-  @override
-  void dispose() {
-    _tabController.dispose();
-    super.dispose();
+  Future<void> _fetchMembers() async {
+    try {
+      final response = await http.get(Uri.parse('$_baseUrl/api/members')).timeout(const Duration(seconds: 5));
+      if (response.statusCode == 200) {
+        setState(() {
+          _members = json.decode(response.body);
+          _isLoadingMembers = false;
+        });
+      }
+    } catch (e) {
+      debugPrint("Members Load Error: $e");
+      setState(() => _isLoadingMembers = false);
+    }
+  }
+
+  Future<void> _fetchAttendance() async {
+    try {
+      final response = await http.get(Uri.parse('$_baseUrl/api/attendance/family-status')).timeout(const Duration(seconds: 5));
+      if (response.statusCode == 200) {
+        setState(() {
+          _familyAttendance = json.decode(response.body);
+          _isLoadingAttendance = false;
+        });
+      }
+    } catch (e) {
+      debugPrint("Attendance Load Error: $e");
+      setState(() => _isLoadingAttendance = false);
+    }
+  }
+
+  // QR 스캔 후 출석 처리하는 함수 (카메라 스캐너에서 호출)
+  Future<void> _processQRScan(String qrData) async {
+    try {
+      final response = await http.post(
+        Uri.parse('$_baseUrl/api/attendance/scan'),
+        headers: {"Content-Type": "application/json"},
+        body: jsonEncode({"qr_data": qrData}),
+      );
+      
+      final data = json.decode(response.body);
+      if (response.statusCode == 200) {
+        _fetchAttendance(); // 목록 갱신
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(data['message']), backgroundColor: Colors.green),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(data['message']), backgroundColor: Colors.red),
+        );
+      }
+    } catch (e) {
+      debugPrint("스캔 처리 오류: $e");
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text("사역 관리"),
-        bottom: TabBar(
-          controller: _tabController,
-          tabs: const [
-            Tab(text: "성도 관리"),
-            Tab(text: "출석 체크"),
-            Tab(text: "통계"),
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        backgroundColor: const Color(0xFFF7F8FA),
+        appBar: const TabBar(
+          tabs: [
+            Tab(text: "성도 관리", icon: Icon(Icons.people)),
+            Tab(text: "출석 확인", icon: Icon(Icons.check_circle_outline)),
           ],
+          labelColor: Colors.black,
+          indicatorColor: Color(0xFF6397B5),
+        ),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(10.0),
+            child: ElevatedButton.icon(
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (context) => const QRScannerScreen()),
+              ),
+              icon: const Icon(Icons.qr_code_scanner),
+              label: const Text("출석 스캐너 열기"),
+              style: ElevatedButton.styleFrom(minimumSize: const Size(double.infinity, 50)),
+            ),
+          ),
+          Expanded(
+            child: TabBarView(
+              children: [
+                _buildMemberManager(),
+                _buildAttendanceStatus(),
+              ],
+            ),
+          ),
+        ],
+        ),
+        floatingActionButton: FloatingActionButton(
+          backgroundColor: const Color(0xFF6397B5),
+          onPressed: _showAddMemberDialog,
+          child: const Icon(Icons.person_add, color: Colors.white),
         ),
       ),
-      body: TabBarView(
-        controller: _tabController,
-        children: [
-          _buildMemberManager(),
-          _buildAttendanceCheck(),
-          _buildStatistics(),
-        ],
-      ),
-
-      // 2. 조건부 플로팅 액션 버튼 배치
-      // index가 0일 때만 FAB를 반환하고, 아니면 null을 반환합니다.
-      floatingActionButton: _tabController.index == 0
-          ? FloatingActionButton.extended(
-              onPressed: () => _showAddMemberDialog(context),
-              backgroundColor: theme.primaryColor,
-              icon: const Icon(Icons.person_add_alt_1, color: Colors.white),
-              label: const Text(
-                "성도 추가",
-                style: TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            )
-          : null, // 0번 탭이 아니면 버튼이 사라짐
     );
   }
 
-  // --- 성도 등록 팝업창 ---
-  void _showAddMemberDialog(BuildContext context) {
-    final theme = Theme.of(context);
-    String selectedRole = "성도";
-    final List<String> roles = ["성도", "방문자", "집사", "전도사", "목사님"];
-
-    showDialog(
-      context: context,
-      builder: (context) {
-        return StatefulBuilder(
-          builder: (context, setDialogState) {
-            return AlertDialog(
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(20),
-              ),
-              title: const Text(
-                "새 성도 등록",
-                style: TextStyle(fontWeight: FontWeight.bold),
-              ),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _buildTextField("이름", Icons.person_outline),
-                    const SizedBox(height: 15),
-                    // --- [추가] 전화번호 입력 필드 ---
-                    _buildTextField(
-                      "전화번호",
-                      Icons.phone_android_outlined,
-                      keyboardType: TextInputType.phone, // 숫자 키패드 활성화
-                    ),
-                    const SizedBox(height: 15),
-                    _buildTextField("생년월일 (YYYY-MM-DD)", Icons.cake_outlined),
-                    const SizedBox(height: 15),
-                    _buildTextField("주소", Icons.home_outlined),
-                    const SizedBox(height: 15),
-                    // 직분 선택 드롭다운 (기존 동일)
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: Colors.grey.shade300),
-                      ),
-                      child: DropdownButtonHideUnderline(
-                        child: DropdownButton<String>(
-                          value: selectedRole,
-                          isExpanded: true,
-                          items: roles.map((String value) {
-                            return DropdownMenuItem<String>(
-                              value: value,
-                              child: Text(value),
-                            );
-                          }).toList(),
-                          onChanged: (newValue) {
-                            setDialogState(() => selectedRole = newValue!);
-                          },
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 15),
-                    _buildTextField("라이프팀 (선택사항)", Icons.group_work_outlined),
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(context),
-                  child: const Text("취소", style: TextStyle(color: Colors.grey)),
-                ),
-                ElevatedButton(
-                  onPressed: () {
-                    Navigator.pop(context);
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text("성도가 등록되었습니다.")),
-                    );
-                  },
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: theme.primaryColor,
-                  ),
-                  child: const Text(
-                    "등록하기",
-                    style: TextStyle(color: Colors.white),
+  Widget _buildMemberManager() {
+    if (_isLoadingMembers) return const Center(child: CircularProgressIndicator());
+    return ListView.builder(
+      padding: const EdgeInsets.all(20),
+      itemCount: _members.length,
+      itemBuilder: (context, index) {
+        final member = _members[index];
+        return Card(
+          margin: const EdgeInsets.only(bottom: 10),
+          elevation: 0,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15), side: BorderSide(color: Colors.grey.shade200)),
+          child: ListTile(
+            leading: const CircleAvatar(child: Icon(Icons.person)),
+            title: Text("${member['last_name']}${member['first_name']}", style: const TextStyle(fontWeight: FontWeight.bold)),
+            subtitle: Text("${member['church_title'] ?? '성도'} | ${member['life_team'] ?? '팀 없음'}"),
+            trailing: const Icon(Icons.arrow_forward_ios, size: 14),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => ProfileScreen(
+                    isAdmin: true, // 관리자 모드로 상세 보기 진입
+                    personId: int.tryParse(member['person_id'].toString()),
                   ),
                 ),
-              ],
-            );
-          },
+              ).then((_) => _fetchMembers()); // 돌아왔을 때 목록 갱신
+            },
+          ),
         );
       },
     );
   }
 
-  // --- [수정] 텍스트 필드 빌더 (keyboardType 추가) ---
-  Widget _buildTextField(
-    String label,
-    IconData icon, {
-    TextInputType keyboardType = TextInputType.text,
-  }) {
-    return TextField(
-      keyboardType: keyboardType, // 전화번호일 경우 숫자 키패드를 띄움
-      decoration: InputDecoration(
-        labelText: label,
-        prefixIcon: Icon(icon, size: 20),
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 12,
-          vertical: 15,
-        ),
-      ),
-    );
-  }
-
-  // 1. 성도 관리 탭 (검색 + 리스트)
-  Widget _buildMemberManager() {
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.all(16.0),
-          child: TextField(
-            decoration: InputDecoration(
-              hintText: "성도 이름으로 검색",
-              prefixIcon: const Icon(Icons.search),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(15),
-              ),
-              filled: true,
-              fillColor: Colors.grey.shade100,
-            ),
-          ),
-        ),
-        Expanded(
-          child: ListView.builder(
-            itemCount: 5,
-            itemBuilder: (context, index) {
-              return ListTile(
-                leading: const CircleAvatar(child: Icon(Icons.person)),
-                title: const Text("김수환 성도"),
-                subtitle: const Text("Mz's Us 라이프팀"),
-                trailing: const Icon(Icons.edit_note),
-                // AdminMainScreen의 ListTile 내부
-                onTap: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) =>
-                          const ProfileScreen(isAdmin: true), // 목사님 버전으로 이동!
-                    ),
-                  );
-                },
-              );
-            },
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildAttendanceCheck() {
+  Widget _buildAttendanceStatus() {
+    if (_isLoadingAttendance) return const Center(child: CircularProgressIndicator());
     return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        const Text(
-          "2026년 1월 20일 (오늘) 출석",
-          style: TextStyle(
-            fontSize: 18,
-            fontWeight: FontWeight.bold,
-            color: Colors.grey,
-          ),
-        ),
-        const SizedBox(height: 20),
-
-        // 가족별 카드 생성
-        ...familyData.keys.map((familyName) {
-          return _buildFamilyAttendanceCard(
-            familyName,
-            familyData[familyName]!,
-          );
-        }),
-
-        const SizedBox(height: 80), // 하단 버튼 여유 공간
-      ],
+      padding: const EdgeInsets.all(20),
+      children: _familyAttendance.entries.map((entry) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 5),
+              child: Text(entry.key, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            ),
+            ...entry.value.map<Widget>((m) => CheckboxListTile(
+              value: m['isPresent'] ?? false,
+              title: Text("${m['name']} (${m['title'] ?? '성도'})"),
+              activeColor: const Color(0xFF6397B5),
+              onChanged: null, // 관리창에서는 조회용
+            )).toList(),
+            const Divider(),
+          ],
+        );
+      }).toList(),
     );
   }
 
-  Widget _buildFamilyAttendanceCard(
-    String familyName,
-    List<Map<String, dynamic>> members,
-  ) {
-    final theme = Theme.of(context);
+  void _showAddMemberDialog() {
+    final fnController = TextEditingController();
+    final lnController = TextEditingController();
+    final phoneController = TextEditingController();
+    final birthController = TextEditingController();
+    final emailController = TextEditingController();
+    final addressController = TextEditingController();
+    final householdController = TextEditingController();
+    
+    String gender = 'Male';
+    String maritalStatus = 'Single';
+    String role = 'Member';
+    String churchTitle = '성도';
 
-    // 가족 중 모두가 출석했는지 확인
-    bool isAllPresent = members.every((m) => m['isPresent'] == true);
-
-    return Card(
-      margin: const EdgeInsets.only(bottom: 20),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      elevation: 2,
-      child: Column(
-        children: [
-          // 가족 헤더 (가족 이름 + 일괄 체크 버튼)
-          ListTile(
-            contentPadding: const EdgeInsets.symmetric(
-              horizontal: 20,
-              vertical: 5,
+    showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text("신규 성도 추가", style: TextStyle(fontWeight: FontWeight.bold)),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Expanded(child: TextField(controller: lnController, decoration: const InputDecoration(labelText: "성"))),
+                    const SizedBox(width: 10),
+                    Expanded(child: TextField(controller: fnController, decoration: const InputDecoration(labelText: "이름"))),
+                  ],
+                ),
+                TextField(controller: birthController, decoration: const InputDecoration(labelText: "생년월일 (YYYY-MM-DD)", hintText: "1990-01-01")),
+                DropdownButtonFormField<String>(
+                  value: gender,
+                  decoration: const InputDecoration(labelText: "성별"),
+                  items: const [DropdownMenuItem(value: 'Male', child: Text("남성")), DropdownMenuItem(value: 'Female', child: Text("여성"))],
+                  onChanged: (v) => setDialogState(() => gender = v!),
+                ),
+                DropdownButtonFormField<String>(
+                  value: maritalStatus,
+                  decoration: const InputDecoration(labelText: "결혼 여부"),
+                  items: const [DropdownMenuItem(value: 'Single', child: Text("미혼")), DropdownMenuItem(value: 'Married', child: Text("기혼"))],
+                  onChanged: (v) => setDialogState(() => maritalStatus = v!),
+                ),
+                TextField(controller: phoneController, decoration: const InputDecoration(labelText: "연락처")),
+                TextField(controller: emailController, decoration: const InputDecoration(labelText: "이메일")),
+                TextField(controller: addressController, decoration: const InputDecoration(labelText: "주소 (Street)")),
+                TextField(controller: householdController, decoration: const InputDecoration(labelText: "가족 이름 (Household)", hintText: "OOO님의 가족")),
+                DropdownButtonFormField<String>(
+                  value: churchTitle,
+                  decoration: const InputDecoration(labelText: "직분"),
+                  items: const ['성도', '집사', '권사', '안수집사', '전도사', '목사', '담임목사', '사모']
+                      .map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                  onChanged: (v) => setDialogState(() => churchTitle = v!),
+                ),
+                DropdownButtonFormField<String>(
+                  value: role,
+                  decoration: const InputDecoration(labelText: "권한"),
+                  items: const [DropdownMenuItem(value: 'Member', child: Text("일반 성도")), DropdownMenuItem(value: 'Admin', child: Text("관리자"))],
+                  onChanged: (v) => setDialogState(() => role = v!),
+                ),
+              ],
             ),
-            title: Text(
-              familyName,
-              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
-            ),
-            trailing: TextButton.icon(
-              onPressed: () {
-                setState(() {
-                  for (var m in members) {
-                    m['isPresent'] = !isAllPresent;
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text("취소")),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF6397B5)),
+              onPressed: () async {
+                final payload = {
+                  "first_name": fnController.text,
+                  "last_name": lnController.text,
+                  "birthdate": birthController.text,
+                  "gender": gender,
+                  "marital_status": maritalStatus,
+                  "mobile_phone": phoneController.text,
+                  "email": emailController.text,
+                  "address_street": addressController.text,
+                  "household_name": householdController.text,
+                  "membership_role": role,
+                  "church_title": churchTitle,
+                };
+                
+                try {
+                  final res = await http.post(
+                    Uri.parse('$_baseUrl/api/members'),
+                    headers: {"Content-Type": "application/json"},
+                    body: jsonEncode(payload),
+                  );
+                  if (res.statusCode == 201) {
+                    Navigator.pop(context);
+                    _fetchMembers();
+                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("성도가 성공적으로 등록되었습니다.")));
                   }
-                });
+                } catch (e) {
+                  debugPrint("Add Member Error: $e");
+                }
               },
-              icon: Icon(
-                isAllPresent ? Icons.check_circle : Icons.check_circle_outline,
-              ),
-              label: Text(isAllPresent ? "전체 취소" : "가족 전체 출석"),
-              style: TextButton.styleFrom(
-                foregroundColor: isAllPresent
-                    ? Colors.grey
-                    : theme.colorScheme.secondary,
-              ),
+              child: const Text("등록", style: TextStyle(color: Colors.white)),
             ),
-          ),
-          const Divider(height: 1),
-
-          // 가족 구성원 리스트
-          ...members.map((member) {
-            return CheckboxListTile(
-              title: Text(
-                member['name'],
-                style: const TextStyle(fontWeight: FontWeight.w500),
-              ),
-              subtitle: Text(
-                member['role'],
-                style: const TextStyle(fontSize: 12, color: Colors.grey),
-              ),
-              value: member['isPresent'],
-              activeColor: theme.primaryColor,
-              secondary: const CircleAvatar(
-                radius: 15,
-                child: Icon(Icons.person, size: 18),
-              ),
-              onChanged: (bool? value) {
-                setState(() {
-                  member['isPresent'] = value ?? false;
-                });
-              },
-            );
-          }),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildFamilyCard(String familyName, List<String> members) {
-    return Card(
-      margin: const EdgeInsets.only(bottom: 20),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      child: Column(
-        children: [
-          ListTile(
-            title: Text(
-              familyName,
-              style: const TextStyle(fontWeight: FontWeight.bold),
-            ),
-            trailing: TextButton(onPressed: () {}, child: const Text("전체 출석")),
-          ),
-          const Divider(),
-          ...members.map(
-            (name) => CheckboxListTile(
-              title: Text(name),
-              value: false, // 실제 상태 데이터와 연결 필요
-              onChanged: (bool? value) {},
-              activeColor: Theme.of(context).primaryColor,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // 3. 통계 탭
-  Widget _buildStatistics() {
-    return const Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(Icons.analytics_outlined, size: 80, color: Colors.grey),
-          SizedBox(height: 10),
-          Text("통계 데이터 준비 중입니다.", style: TextStyle(color: Colors.grey)),
-        ],
+          ],
+        ),
       ),
     );
   }

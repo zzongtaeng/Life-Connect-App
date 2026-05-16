@@ -1,4 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'dart:io' show Platform;
+import 'package:http/http.dart' as http;
+import 'dart:convert';
 import 'main_tab_screen.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -13,7 +17,90 @@ class _LoginScreenState extends State<LoginScreen> {
   final TextEditingController _pinController = TextEditingController();
 
   bool _isNameConfirmed = false; // 이름 입력 후 '다음'을 눌렀는지 여부
-  bool _isNewUser = true; // DB에 핀이 없는 신규 유저인지 여부 (가상)
+  bool _isNewUser = false; 
+  int? _personId; // DB에서 받아온 사용자 ID 고정
+  bool _isBusy = false; // 통신 중 여부
+
+  // 플랫폼별 적절한 localhost 주소 설정
+  String get _baseUrl {
+    return 'http://192.168.1.151:3000';
+  }
+
+  // [API 호출] 성함 확인
+  Future<void> _verifyMember() async {
+    if (_nameController.text.isEmpty) return;
+    setState(() => _isBusy = true);
+    try {
+      final response = await http.post(
+        Uri.parse('$_baseUrl/api/auth/verify-member'),
+        headers: {"Content-Type": "application/json"},
+        body: jsonEncode({"name": _nameController.text}),
+      ).timeout(const Duration(seconds: 5));
+      final data = jsonDecode(response.body);
+      if (response.statusCode == 200) {
+        setState(() {
+          _isNameConfirmed = true;
+          _isNewUser = data['isNewUser'];
+          // PostgreSQL BIGINT는 문자열로 들어올 수 있으므로 안전하게 파싱합니다.
+          _personId = data['person_id'] is int 
+              ? data['person_id'] 
+              : int.tryParse(data['person_id'].toString());
+        });
+      } else {
+        _showAlert(data['message'] ?? "등록된 성도님이 아닙니다.");
+      }
+    } catch (e) {
+      debugPrint("VerifyMember Error: $e");
+      _showAlert("서버 연결에 실패했습니다. 네트워크 상태나 서버 주소를 확인해주세요.");
+    } finally {
+      setState(() => _isBusy = false);
+    }
+  }
+
+  // [API 호출] 로그인 또는 PIN 등록
+  Future<void> _login() async {
+    if (_pinController.text.length < 6) return;
+    setState(() => _isBusy = true);
+    try {
+      final response = await http.post(
+        Uri.parse('$_baseUrl/api/auth/login'),
+        headers: {"Content-Type": "application/json"},
+        body: jsonEncode({"person_id": _personId, "pin": _pinController.text}),
+      ).timeout(const Duration(seconds: 5));
+      final data = jsonDecode(response.body);
+      if (response.statusCode == 200) {
+        if (!mounted) return;
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(builder: (context) => MainTabScreen(
+            userName: _nameController.text,
+            personId: _personId!, // ID 전달
+            userPin: _pinController.text, // PIN 전달 추가
+            isAdmin: data['membership_role'] == 'Admin',
+            userTitle: data['church_title'] ?? '성도님',
+          )),
+        );
+      } else {
+        _showAlert(data['message'] ?? data['error'] ?? "로그인에 실패했습니다.");
+      }
+    } catch (e) {
+      debugPrint("Login Error: $e");
+      _showAlert("로그인 중 오류가 발생했습니다. 잠시 후 다시 시도해주세요.");
+    } finally {
+      setState(() => _isBusy = false);
+    }
+  }
+
+  void _showAlert(String message) {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text("알림"),
+        content: Text(message),
+        actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text("확인"))],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -145,36 +232,13 @@ class _LoginScreenState extends State<LoginScreen> {
                   ),
                   elevation: 0,
                 ),
-                onPressed: () {
-                  if (!_isNameConfirmed) {
-                    // [1단계] 성함 확인 버튼 클릭 시
-                    if (_nameController.text.isNotEmpty) {
-                      setState(() {
-                        _isNameConfirmed = true;
-                        // 가상 로직: '김수환'면 기존 유저(PIN 입력), 아니면 신규(PIN 설정)
-                        _isNewUser =
-                            (_nameController.text != "김수환" ||
-                            _nameController.text != "박민우");
-                      });
-                    }
-                  } else {
-                    // [2단계] PIN 입력 후 입장
-                    if (_pinController.text.length == 6) {
-                      String inputName = _nameController.text;
-                      Navigator.pushReplacement(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) =>
-                              MainTabScreen(userName: inputName), // 이름 전달
-                        ),
-                      );
-                    }
-                  }
-                },
-                child: Text(
-                  !_isNameConfirmed
-                      ? "성함 확인"
-                      : (_isNewUser ? "PIN 등록 및 입장" : "로그인"),
+                onPressed: _isBusy ? null : (!_isNameConfirmed ? _verifyMember : _login),
+                child: _isBusy 
+                  ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                  : Text(
+                      !_isNameConfirmed
+                          ? "성함 확인"
+                          : (_isNewUser ? "PIN 등록 및 입장" : "로그인"),
                   style: const TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.bold,
